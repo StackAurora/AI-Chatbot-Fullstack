@@ -36,3 +36,21 @@ I've carefully divided the project into sections to ensure that you can easily s
 You can download the full repository on [My Github here](https://github.com/stephensanwo/fullstack-ai-chatbot).
 
 ### Application Architecture <a name="application-architecture"></a>
+
+Sketching out a solution architecture gives you a high-level overview of your application, the tools you intend to use, and how the components will communicate with each other.
+
+I have drawn up a simple architecture below using [draw.io](http://draw.io):
+
+![full-stack-chatbot-architecture.svg](https://github.com/stephensanwo/fullstack-ai-chatbot/blob/master/docs/full-stack-chatbot-architecture.drawio.svg)
+
+Let's go over the various parts of the architecture in more detail:
+
+### Client/User Interface
+
+We will use React version 18 to build the user interface. The Chat UI will communicate with the backend via WebSockets.
+
+### GPT-J-6B and Huggingface Inference API
+
+GPT-J-6B is a generative language model which was trained with 6 Billion parameters and performs closely with OpenAI's GPT-3 on some tasks.
+
+I have chosen to use GPT-J-6B because it is an open-source model and doesn’t require paid tokens for simple use cases.
