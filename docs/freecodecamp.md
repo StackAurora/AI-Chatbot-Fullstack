@@ -100,3 +100,104 @@ You can use your desired OS to build this app – I am currently using MacOS, an
 
 To set up the project structure, create a folder named`fullstack-ai-chatbot`. Then create two folders within the project called `client` and `server`. The server will hold the code for the backend, while the client will hold the code for the frontend.
 
+Next within the project directory, initialize a Git repository within the root of the project folder using the "git init" command. Then create a .gitignore file by using "touch .gitignore":
+
+```bash
+git init
+touch .gitignore
+```
+
+In the next section, we will build our chat web server using FastAPI and Python.
+
+## How to Build a Chat Server with Python, FastAPI and WebSockets <a name="how-to-build-a-chat-server-with-python-fastapi-and-websockets"></a>
+
+In this section, we will build the chat server using FastAPI to communicate with the user. We will use WebSockets to ensure bi-directional communication between the client and server so that we can send responses to the user in real-time.
+
+### How to Set Up the Python Environment <a name="how-to-set-up-the-python-environment"></a>
+
+To start our server, we need to set up our Python environment. Open the project folder within VS Code, and open up the terminal.
+
+From the project root, cd into the server directory and run `python3.8 -m venv env`. This will create a [**virtual environment**](https://blog.stephensanwo.dev/virtual-environments-in-python) for our Python project, which will be named `env`. To activate the virtual environment, run `source env/bin/activate`
+
+Next, install a couple of libraries in your Python environment.
+
+```bash
+pip install fastapi uuid uvicorn gunicorn WebSockets python-dotenv aioredis
+```
+
+Next create an environment file by running `touch .env` in the terminal. We will define our app variables and secret variables within the `.env` file.
+
+Add your app environment variable and set it to "development" like so: `export APP_ENV=development`. Next, we will set up a development server with a FastAPI server.
+
+### FastAPI Server Setup <a name="fastapi-server-setup"></a>
+
+At the root of the server directory, create a new file named `main.py` then paste the code below for the development sever:
+
+```py
+from fastapi import FastAPI, Request
+import uvicorn
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+api = FastAPI()
+
+@api.get("/test")
+async def root():
+    return {"msg": "API is Online"}
+
+
+if __name__ == "__main__":
+    if os.environ.get('APP_ENV') == "development":
+        uvicorn.run("main:api", host="0.0.0.0", port=3500,
+                    workers=4, reload=True)
+    else:
+      pass
+
+```
+
+First we `import FastAPI` and initialize it as `api`. Then we `import load_dotenv` from the `python-dotenv` library, and initialize it to load the variables from the `.env` file,
+
+Then we create a simple test route to test the API. The test route will return a simple JSON response that tells us the API is online.
+
+Lastly, we set up the development server by using `uvicorn.run` and providing the required arguments. The API will run on port `3500`.
+
+Finally, run the server in the terminal with `python main.py`. Once you see `Application startup complete` in the terminal, navigate to the URL [http://localhost:3500/test](http://localhost:3500/test) on your browser, and you should get a web page like this:
+
+### How to Add Routes to the API <a name="how-to-add-routes-to-the-api"></a>
+
+In this section, we will add routes to our API. Create a new folder named `src`. This is the directory where all our API code will live.
+
+Create a subfolder named `routes`, cd into the folder, create a new file named `chat.py` and then add the code below:
+
+```py
+import os
+from fastapi import APIRouter, FastAPI, WebSocket,  Request
+
+chat = APIRouter()
+
+# @route   POST /token
+# @desc    Route to generate chat token
+# @access  Public
+
+@chat.post("/token")
+async def token_generator(request: Request):
+    return None
+
+
+# @route   POST /refresh_token
+# @desc    Route to refresh token
+# @access  Public
+
+@chat.post("/refresh_token")
+async def refresh_token(request: Request):
+    return None
+
+
+# @route   Websocket /chat
+# @desc    Socket for chatbot
+# @access  Public
+
+@chat.websocket("/chat")
+async def websocket_endpoint(websocket: WebSocket = WebSocket):
