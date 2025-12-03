@@ -201,3 +201,104 @@ async def refresh_token(request: Request):
 
 @chat.websocket("/chat")
 async def websocket_endpoint(websocket: WebSocket = WebSocket):
+    return None
+
+```
+
+We created three endpoints:
+
+- `/token` will issue the user a session token for access to the chat session. Since the chat app will be open publicly, we do not want to worry about authentication and just keep it simple – but we still need a way to identify each unique user session.
+- `/refresh_token` will get the session history for the user if the connection is lost, as long as the token is still active and not expired.
+- `/chat` will open a WebSocket to send messages between the client and server.
+
+Next, connect the chat route to our main API. First we need to `import chat from src.chat` within our `main.py` file. Then we will include the router by literally calling an `include_router` method on the initialized `FastAPI` class and passing chat as the argument.
+
+Update your `api.py` code as shown below:
+
+```python
+from fastapi import FastAPI, Request
+import uvicorn
+import os
+from dotenv import load_dotenv
+from routes.chat import chat
+
+load_dotenv()
+
+api = FastAPI()
+api.include_router(chat)
+
+
+@api.get("/test")
+async def root():
+    return {"msg": "API is Online"}
+
+
+if __name__ == "__main__":
+    if os.environ.get('APP_ENV') == "development":
+        uvicorn.run("main:api", host="0.0.0.0", port=3500,
+                    workers=4, reload=True)
+    else:
+        pass
+
+```
+
+### How to Generate a Chat Session Token with UUID <a name="how-to-generate-a-chat-session-token-with-uuid"></a>
+
+To generate a user token we will use `uuid4` to create dynamic routes for our chat endpoint. Since this is a publicly available endpoint, we won't need to go into details about JWTs and authentication.
+
+If you didn't install `uuid` initially, run `pip install uuid`. Next in chat.py, import UUID, and update the `/token` route with the code below:
+
+```py
+
+from fastapi import APIRouter, FastAPI, WebSocket,  Request, BackgroundTasks, HTTPException
+import uuid
+
+# @route   POST /token
+# @desc    Route generating chat token
+# @access  Public
+
+@chat.post("/token")
+async def token_generator(name: str, request: Request):
+
+    if name == "":
+        raise HTTPException(status_code=400, detail={
+            "loc": "name",  "msg": "Enter a valid name"})
+
+    token = str(uuid.uuid4())
+
+    data = {"name": name, "token": token}
+
+    return data
+
+```
+
+In the code above, the client provides their name, which is required. We do a quick check to ensure that the name field is not empty, then generate a token using uuid4.
+
+The session data is a simple dictionary for the name and token. Ultimately we will need to persist this session data and set a timeout, but for now we just return it to the client.
+
+### How to Test the API with Postman <a name="how-to-test-the-api-with-postman"></a>
+
+Because we will be testing a WebSocket endpoint, we need to use a tool like [Postman](https://www.postman.com) that allows this (as the default swagger docs on FastAPI does not support WebSockets).
+
+In Postman, create a collection for your development environment and send a POST request to `localhost:3500/token` specifying the name as a query parameter and passing it a value. You should get a response as shown below:
+
+### Websockets and Connection Manager <a name="websockets-and-connection-manager"></a>
+
+In the src root, create a new folder named `socket` and add a file named `connection.py`. In this file, we will define the class that controls the connections to our WebSockets, and all the helper methods to connect and disconnect.
+
+In `connection.py` add the code below:
+
+```py
+
+from fastapi import WebSocket
+
+class ConnectionManager:
+    def __init__(self):
+        self.active_connections: List[WebSocket] = []
+
+    async def connect(self, websocket: WebSocket):
+        await websocket.accept()
+        self.active_connections.append(websocket)
+
+    def disconnect(self, websocket: WebSocket):
+        self.active_connections.remove(websocket)
