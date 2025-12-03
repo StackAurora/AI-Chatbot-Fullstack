@@ -302,3 +302,105 @@ class ConnectionManager:
 
     def disconnect(self, websocket: WebSocket):
         self.active_connections.remove(websocket)
+
+    async def send_personal_message(self, message: str, websocket: WebSocket):
+        await websocket.send_text(message)
+
+```
+
+The `ConnectionManager` class is initialized with an `active_connections` attribute that is a list of active connections.
+
+Then the asynchronous `connect` method will accept a `WebSocket` and add it to the list of active connections, while the `disconnect` method will remove the `Websocket` from the list of active connections.
+
+Lastly, the `send_personal_message` method will take in a message and the `Websocket` we want to send the message to and asynchronously send the message.
+
+WebSockets are a very broad topic and we only scraped the surface here. This should however be sufficient to create multiple connections and handle messages to those connections asynchronously.
+
+You can read more about [FastAPI Websockets](https://fastapi.tiangolo.com/advanced/websockets/?h=depends#using-depends-and-others) and [Sockets Programming](https://realpython.com/python-sockets/).
+
+To use the `ConnectionManager`, import and initialize it within the `src.routes.chat.py`, and update the `/chat` WebSocket route with the code below:
+
+```py
+from ..socket.connection import ConnectionManager
+
+manager = ConnectionManager()
+
+@chat.websocket("/chat")
+async def websocket_endpoint(websocket: WebSocket):
+    await manager.connect(websocket)
+    try:
+        while True:
+            data = await websocket.receive_text()
+            print(data)
+            await manager.send_personal_message(f"Response: Simulating response from the GPT service", websocket)
+
+    except WebSocketDisconnect:
+        manager.disconnect(websocket)
+
+```
+
+In the `websocket_endpoint` function, which takes a WebSocket, we add the new websocket to the connection manager and run a `while True` loop, to ensure that the socket stays open. Except when the socket gets disconnected.
+
+While the connection is open, we receive any messages sent by the client with `websocket.receive_test()` and print them to the terminal for now.
+
+Then we send a hard-coded response back to the client for now. Ultimately the message received from the clients will be sent to the AI Model, and the response sent back to the client will be the response from the AI Model.
+
+In Postman, we can test this endpoint by creating a new WebSocket request, and connecting to the WebSocket endpoint `localhost:3500/chat`.
+
+When you click connect, the Messages pane will show that the API client is connected to the URL, and a socket is open.
+
+To test this, send a message "Hello Bot" to the chat server, and you should get an immediate test response "Response: Simulating response from the GPT service" as shown below:
+
+### Dependency Injection in FastAPI <a name="dependency-injection-in-fastapi"></a>
+
+To be able to distinguish between two different client sessions and limit the chat sessions, we will use a timed token, passed as a query parameter to the WebSocket connection.
+
+In the socket folder, create a file named `utils.py` then add the code below:
+
+```py
+from fastapi import WebSocket, status, Query
+from typing import Optional
+
+async def get_token(
+    websocket: WebSocket,
+    token: Optional[str] = Query(None),
+):
+    if token is None or token == "":
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+
+    return token
+
+
+```
+
+The get_token function receives a WebSocket and token, then checks if the token is None or null.
+
+If this is the case, the function returns a policy violation status and if available, the function just returns the token. We will ultimately extend this function later with additional token validation.
+
+To consume this function, we inject it into the `/chat` route. FastAPI provides a Depends class to easily inject dependencies, so we don't have to tinker with decorators.
+
+Update the `/chat` route to the following:
+
+```py
+from ..socket.utils import get_token
+
+@chat.websocket("/chat")
+async def websocket_endpoint(websocket: WebSocket, token: str = Depends(get_token)):
+    await manager.connect(websocket)
+    try:
+        while True:
+            data = await websocket.receive_text()
+            print(data)
+            await manager.send_personal_message(f"Response: Simulating response from the GPT service", websocket)
+
+    except WebSocketDisconnect:
+        manager.disconnect(websocket)
+```
+
+Now when you try to connect to the `/chat` endpoint in Postman, you will get a 403 error. Provide a token as query parameter and provide any value to the token, for now. Then you should be able to connect like before, only now the connection requires a token.
+
+Congratulations on getting this far! Your `chat.py` file should now look like this:
+
+```py
+import os
+from fastapi import APIRouter, FastAPI, WebSocket, WebSocketDisconnect, Request, Depends, HTTPException
