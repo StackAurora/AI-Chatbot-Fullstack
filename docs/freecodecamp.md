@@ -404,3 +404,105 @@ Congratulations on getting this far! Your `chat.py` file should now look like th
 ```py
 import os
 from fastapi import APIRouter, FastAPI, WebSocket, WebSocketDisconnect, Request, Depends, HTTPException
+import uuid
+from ..socket.connection import ConnectionManager
+from ..socket.utils import get_token
+
+
+chat = APIRouter()
+
+manager = ConnectionManager()
+
+# @route   POST /token
+# @desc    Route to generate chat token
+# @access  Public
+
+
+@chat.post("/token")
+async def token_generator(name: str, request: Request):
+    token = str(uuid.uuid4())
+
+    if name == "":
+        raise HTTPException(status_code=400, detail={
+            "loc": "name",  "msg": "Enter a valid name"})
+
+    data = {"name": name, "token": token}
+
+    return data
+
+
+# @route   POST /refresh_token
+# @desc    Route to refresh token
+# @access  Public
+
+
+@chat.post("/refresh_token")
+async def refresh_token(request: Request):
+    return None
+
+
+# @route   Websocket /chat
+# @desc    Socket for chatbot
+# @access  Public
+
+@chat.websocket("/chat")
+async def websocket_endpoint(websocket: WebSocket, token: str = Depends(get_token)):
+    await manager.connect(websocket)
+    try:
+        while True:
+            data = await websocket.receive_text()
+            print(data)
+            await manager.send_personal_message(f"Response: Simulating response from the GPT service", websocket)
+
+    except WebSocketDisconnect:
+        manager.disconnect(websocket)
+```
+
+In the next part of this tutorial, we will focus on handling the state of our application and passing data between client and server.
+
+## How to Build Real-Time Systems with Redis <a name="how-to-build-real-time-systems-with-redis"></a>
+
+Our application currently does not store any state, and there is no way to identify users or store and retrieve chat data. We are also returning a hard-coded response to the client during chat sessions.
+
+In this part of the tutorial, we will cover the following:
+
+- How to connect to a **Redis Cluster** in Python and set up a **Redis Client**
+- How to store and retrieve data with **Redis JSON**
+- How to set up **Redis Streams** as message queues between a web server and worker environment
+
+### Redis and Distributed Messaging Queues <a name="redis-and-distributed-messaging-queues"></a>
+
+Redis is an open source in-memory data store that you can use as a database, cache, message broker, and streaming engine. It supports a number of data structures and is a perfect solution for distributed applications with real-time capabilities.
+
+**Redis Enterprise Cloud** is a fully managed cloud service provided by Redis that helps us deploy Redis clusters at an infinite scale without worrying about infrastructure.
+
+We will be using a free Redis Enterprise Cloud instance for this tutorial. You can [Get started with Redis Cloud for free here](https://redis.com/try-free/?utm_campaign=write_for_redis) and follow [This tutorial to set up a Redis database and Redis Insight, a GUI to interact with Redis](https://developer.redis.com/create/rediscloud/).
+
+Once you have set up your Redis database, create a new folder in the project root (outside the server folder) named `worker`.
+
+We will isolate our worker environment from the web server so that when the client sends a message to our WebSocket, the web server does not have to handle the request to the third-party service. Also, resources can be freed up for other users.
+
+The background communication with the inference API is handled by this worker service, through Redis.
+
+Requests from all the connected clients are appended to the message queue (producer), while the worker consumes the messages, sends off the requests to the inference API, and appends the response to a response queue.
+
+Once the API receives a response, it sends it back to the client.
+
+During the trip between the producer and the consumer, the client can send multiple messages, and these messages will be queued up and responded to in order.
+
+Ideally, we could have this worker running on a completely different server, in its own environment, but for now, we will create its own Python environment on our local machine.
+
+You might be wondering – **why do we need a worker?** Imagine a scenario where the web server also creates the request to the third-party service. This means that while waiting for the response from the third party service during a socket connection, the server is blocked and resources are tied up till the response is obtained from the API.
+
+You can try this out by creating a random sleep `time.sleep(10)` before sending the hard-coded response, and sending a new message. Then try to connect with a different token in a new postman session.
+
+You will notice that the chat session will not connect until the random sleep times out.
+
+While we can use asynchronous techniques and worker pools in a more production-focused server set-up, that also won't be enough as the number of simultaneous users grow.
+
+Ultimately, we want to avoid tying up the web server resources by using Redis to broker the communication between our chat API and the third-party API.
+
+Next open up a new terminal, cd into the worker folder, and create and activate a new Python virtual environment similar to what we did in part 1.
+
+Next, install the following dependencies:
+
