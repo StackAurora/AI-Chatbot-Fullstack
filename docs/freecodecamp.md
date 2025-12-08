@@ -506,3 +506,104 @@ Next open up a new terminal, cd into the worker folder, and create and activate 
 
 Next, install the following dependencies:
 
+```bash
+pip install aiohttp aioredis python-dotenv
+```
+
+### How to Connect to a Redis Cluster in Python with a Redis Client <a name="how-to-connect-to-a-redis-cluster-in-python-with-a-redis-client"></a>
+
+We will use the aioredis client to connect with the Redis database. We'll also use the requests library to send requests to the Huggingface inference API.
+
+Create two files `.env`, and `main.py`. Then create a folder named `src`. Also, create a folder named `redis` and add a new file named `config.py`.
+
+In the `.env` file, add the following code – and make sure you update the fields with the credentials provided in your Redis Cluster.
+
+```txt
+export REDIS_URL=<REDIS URL PROVIDED IN REDIS CLOUD>
+export REDIS_USER=<REDIS USER IN REDIS CLOUD>
+export REDIS_PASSWORD=<DATABASE PASSWORD IN REDIS CLOUD>
+export REDIS_HOST=<REDIS HOST IN REDIS CLOUD>
+export REDIS_PORT=<REDIS PORT IN REDIS CLOUD>
+```
+
+In config.py add the Redis Class below:
+
+```py
+import os
+from dotenv import load_dotenv
+import aioredis
+
+load_dotenv()
+
+class Redis():
+    def __init__(self):
+        """initialize  connection """
+        self.REDIS_URL = os.environ['REDIS_URL']
+        self.REDIS_PASSWORD = os.environ['REDIS_PASSWORD']
+        self.REDIS_USER = os.environ['REDIS_USER']
+        self.connection_url = f"redis://{self.REDIS_USER}:{self.REDIS_PASSWORD}@{self.REDIS_URL}"
+
+    async def create_connection(self):
+        self.connection = aioredis.from_url(
+            self.connection_url, db=0)
+
+        return self.connection
+```
+
+We create a Redis object and initialize the required parameters from the environment variables. Then we create an asynchronous method `create_connection` to create a Redis connection and return the connection pool obtained from the `aioredis` method `from_url`.
+
+Next, we test the Redis connection in main.py by running the code below. This will create a new Redis connection pool, set a simple key "key", and assign a string "value" to it.
+
+```py
+
+from src.redis.config import Redis
+import asyncio
+
+async def main():
+    redis = Redis()
+    redis = await redis.create_connection()
+    print(redis)
+    await redis.set("key", "value")
+
+if __name__ == "__main__":
+    asyncio.run(main())
+
+```
+
+Now open Redis Insight (if you followed the tutorial to download and install it) You should see something like this:
+
+### How to Work with Redis Streams <a name="how-to-work-with-redis-streams"></a>
+
+Now that we have our worker environment setup, we can create a producer on the web server and a consumer on the worker.
+
+First, let's create our Redis class again on the server. In `server.src` create a folder named `redis` and add two files, `config.py` and `producer.py`.
+
+In `config.py`, add the code below as we did for the worker environment:
+
+```py
+import os
+from dotenv import load_dotenv
+import aioredis
+
+load_dotenv()
+
+class Redis():
+    def __init__(self):
+        """initialize  connection """
+        self.REDIS_URL = os.environ['REDIS_URL']
+        self.REDIS_PASSWORD = os.environ['REDIS_PASSWORD']
+        self.REDIS_USER = os.environ['REDIS_USER']
+        self.connection_url = f"redis://{self.REDIS_USER}:{self.REDIS_PASSWORD}@{self.REDIS_URL}"
+
+    async def create_connection(self):
+        self.connection = aioredis.from_url(
+            self.connection_url, db=0)
+
+        return self.connection
+```
+
+In the .env file, also add the Redis credentials:
+
+```txt
+export REDIS_URL=<REDIS URL PROVIDED IN REDIS CLOUD>
+export REDIS_USER=<REDIS USER IN REDIS CLOUD>
