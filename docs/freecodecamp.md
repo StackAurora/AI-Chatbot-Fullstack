@@ -708,3 +708,105 @@ The messages sent and received within this chat session are stored with a `Messa
 
 ### How to Work with Redis JSON <a name="how-to-work-with-redis-json"></a>
 
+In order to use Redis JSON's ability to store our chat history, we need to install [rejson](https://github.com/RedisJSON/redisjson-py) provided by Redis labs.
+
+In the terminal, cd into `server` and install rejson with `pip install rejson`. Then update your `Redis` class in `server.src.redis.config.py` to include the `create_rejson_connection` method:
+
+```py
+
+import os
+from dotenv import load_dotenv
+import aioredis
+from rejson import Client
+
+load_dotenv()
+
+class Redis():
+    def __init__(self):
+        """initialize  connection """
+        self.REDIS_URL = os.environ['REDIS_URL']
+        self.REDIS_PASSWORD = os.environ['REDIS_PASSWORD']
+        self.REDIS_USER = os.environ['REDIS_USER']
+        self.connection_url = f"redis://{self.REDIS_USER}:{self.REDIS_PASSWORD}@{self.REDIS_URL}"
+        self.REDIS_HOST = os.environ['REDIS_HOST']
+        self.REDIS_PORT = os.environ['REDIS_PORT']
+
+    async def create_connection(self):
+        self.connection = aioredis.from_url(
+            self.connection_url, db=0)
+
+        return self.connection
+
+    def create_rejson_connection(self):
+        self.redisJson = Client(host=self.REDIS_HOST,
+                                port=self.REDIS_PORT, decode_responses=True, username=self.REDIS_USER, password=self.REDIS_PASSWORD)
+
+        return self.redisJson
+
+```
+
+We are adding the `create_rejson_connection` method to connect to Redis with the rejson `Client`. This gives us the methods to create and manipulate JSON data in Redis, which are not available with aioredis.
+
+Next, in `server.src.routes.chat.py` we can update the `/token` endpoint to create a new `Chat` instance and store the session data in Redis JSON like so:
+
+```py
+@chat.post("/token")
+async def token_generator(name: str, request: Request):
+    token = str(uuid.uuid4())
+
+    if name == "":
+        raise HTTPException(status_code=400, detail={
+            "loc": "name",  "msg": "Enter a valid name"})
+
+    # Create new chat session
+    json_client = redis.create_rejson_connection()
+
+    chat_session = Chat(
+        token=token,
+        messages=[],
+        name=name
+    )
+
+    # Store chat session in redis JSON with the token as key
+    json_client.jsonset(str(token), Path.rootPath(), chat_session.dict())
+
+    # Set a timeout for redis data
+    redis_client = await redis.create_connection()
+    await redis_client.expire(str(token), 3600)
+
+
+    return chat_session.dict()
+
+```
+
+NOTE: Because this is a demo app, I do not want to store the chat data in Redis for too long. So I have added a 60-minute time out on the token using the aioredis client (rejson does not implement timeouts). This means that after 60 minutes, the chat session data will be lost.
+
+This is necessary because we are not authenticating users, and we want to dump the chat data after a defined period. This step is optional, and you don't have to include it.
+
+Next, in Postman, when you send a POST request to create a new token, you will get a structured response like the one below. You can also check Redis Insight to see your chat data stored with the token as a JSON key and the data as a value.
+
+### How to Update the Token Dependency <a name="how-to-update-the-token-dependency"></a>
+
+Now that we have a token being generated and stored, this is a good time to update the `get_token` dependency in our `/chat` WebSocket. We do this to check for a valid token before starting the chat session.
+
+In `server.src.socket.utils.py` update the `get_token` function to check if the token exists in the Redis instance. If it does then we return the token, which means that the socket connection is valid. If it doesn't exist, we close the connection.
+
+The token created by `/token` will cease to exist after 60 minutes. So we can have some simple logic on the frontend to redirect the user to generate a new token if an error response is generated while trying to start a chat.
+
+```py
+
+from ..redis.config import Redis
+
+async def get_token(
+    websocket: WebSocket,
+    token: Optional[str] = Query(None),
+):
+
+    if token is None or token == "":
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+
+    redis_client = await redis.create_connection()
+    isexists = await redis_client.exists(token)
+
+    if isexists == 1:
+        return token
