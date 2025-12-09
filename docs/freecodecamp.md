@@ -607,3 +607,104 @@ In the .env file, also add the Redis credentials:
 ```txt
 export REDIS_URL=<REDIS URL PROVIDED IN REDIS CLOUD>
 export REDIS_USER=<REDIS USER IN REDIS CLOUD>
+export REDIS_PASSWORD=<DATABASE PASSWORD IN REDIS CLOUD>
+export REDIS_HOST=<REDIS HOST IN REDIS CLOUD>
+export REDIS_PORT=<REDIS PORT IN REDIS CLOUD>
+
+```
+
+Finally, in `server.src.redis.producer.py` add the following code:
+
+```py
+
+from .config import Redis
+
+class Producer:
+    def __init__(self, redis_client):
+        self.redis_client = redis_client
+
+    async def add_to_stream(self,  data: dict, stream_channel):
+        try:
+            msg_id = await self.redis_client.xadd(name=stream_channel, id="*", fields=data)
+            print(f"Message id {msg_id} added to {stream_channel} stream")
+            return msg_id
+
+        except Exception as e:
+            print(f"Error sending msg to stream => {e}")
+
+```
+
+We created a Producer class that is initialized with a Redis client. We use this client to add data to the stream with the `add_to_stream` method, which takes the data and the Redis channel name.
+
+The Redis command for adding data to a stream channel is `xadd` and it has both high-level and low-level functions in aioredis.
+
+Next, to run our newly created Producer, update `chat.py` and the WebSocket `/chat` endpoint like below. Notice the updated channel name `message_channel`.
+
+```py
+
+from ..redis.producer import Producer
+from ..redis.config import Redis
+
+chat = APIRouter()
+manager = ConnectionManager()
+redis = Redis()
+
+
+@chat.websocket("/chat")
+async def websocket_endpoint(websocket: WebSocket, token: str = Depends(get_token)):
+    await manager.connect(websocket)
+    redis_client = await redis.create_connection()
+    producer = Producer(redis_client)
+
+    try:
+        while True:
+            data = await websocket.receive_text()
+            print(data)
+            stream_data = {}
+            stream_data[token] = data
+            await producer.add_to_stream(stream_data, "message_channel")
+            await manager.send_personal_message(f"Response: Simulating response from the GPT service", websocket)
+
+    except WebSocketDisconnect:
+        manager.disconnect(websocket)
+```
+
+Next, in Postman, create a connection and send any number of messages that say `Hello`. You should have the stream messages printed to the terminal like below:
+
+In Redis Insight, you will see a new `mesage_channel` created and a time-stamped queue filled with the messages sent from the client. This timestamped queue is important to preserve the order of the messages.
+
+### How to Model the Chat Data <a name="how-to-model-the-chat-data"></a>
+
+Next, we'll create a model for our chat messages. Recall that we are sending text data over WebSockets, but our chat data needs to hold more information than just the text. We need to timestamp when the chat was sent, create an ID for each message, and collect data about the chat session, then store this data in a JSON format.
+
+We can store this JSON data in Redis so we don't lose the chat history once the connection is lost, because our WebSocket does not store state.
+
+In `server.src` create a new folder named `schema`. Then create a file named `chat.py` in `server.src.schema` add the following code:
+
+```py
+from datetime import datetime
+from pydantic import BaseModel
+from typing import List, Optional
+import uuid
+
+
+class Message(BaseModel):
+    id = uuid.uuid4()
+    msg: str
+    timestamp = str(datetime.now())
+
+
+class Chat(BaseModel):
+    token: str
+    messages: List[Message]
+    name: str
+    session_start = str(datetime.now())
+
+```
+
+We are using Pydantic's `BaseModel` class to model the chat data. The `Chat` class will hold data about a single Chat session. It will store the token, name of the user, and an automatically generated timestamp for the chat session start time using `datetime.now()`.
+
+The messages sent and received within this chat session are stored with a `Message` class which creates a chat id on the fly using `uuid4`. The only data we need to provide when initializing this `Message` class is the message text.
+
+### How to Work with Redis JSON <a name="how-to-work-with-redis-json"></a>
+
