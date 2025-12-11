@@ -810,3 +810,105 @@ async def get_token(
 
     if isexists == 1:
         return token
+    else:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Session not authenticated or expired token")
+
+```
+
+To test the dependency, connect to the chat session with the random token we have been using, and you should get a 403 error. (Note that you have to manually delete the token in Redis Insight.)
+
+Now copy the token generated when you sent the post request to the `/token` endpoint (or create a new request) and paste it as the value to the token query parameter required by the `/chat` WebSocket. Then connect. You should get a successful connection.
+
+Bringing it all together, your chat.py should look like the below.
+
+```py
+
+import os
+from fastapi import APIRouter, FastAPI, WebSocket, WebSocketDisconnect, Request, Depends
+import uuid
+from ..socket.connection import ConnectionManager
+from ..socket.utils import get_token
+import time
+from ..redis.producer import Producer
+from ..redis.config import Redis
+from ..schema.chat import Chat
+from rejson import Path
+
+chat = APIRouter()
+manager = ConnectionManager()
+redis = Redis()
+
+
+# @route   POST /token
+# @desc    Route to generate chat token
+# @access  Public
+
+
+@chat.post("/token")
+async def token_generator(name: str, request: Request):
+    token = str(uuid.uuid4())
+
+    if name == "":
+        raise HTTPException(status_code=400, detail={
+            "loc": "name",  "msg": "Enter a valid name"})
+
+    # Create nee chat session
+    json_client = redis.create_rejson_connection()
+    chat_session = Chat(
+        token=token,
+        messages=[],
+        name=name
+    )
+
+    print(chat_session.dict())
+
+    # Store chat session in redis JSON with the token as key
+    json_client.jsonset(str(token), Path.rootPath(), chat_session.dict())
+
+    # Set a timeout for redis data
+    redis_client = await redis.create_connection()
+    await redis_client.expire(str(token), 3600)
+
+    return chat_session.dict()
+
+
+# @route   POST /refresh_token
+# @desc    Route to refresh token
+# @access  Public
+
+
+@chat.post("/refresh_token")
+async def refresh_token(request: Request):
+    return None
+
+
+# @route   Websocket /chat
+# @desc    Socket for chat bot
+# @access  Public
+
+@chat.websocket("/chat")
+async def websocket_endpoint(websocket: WebSocket, token: str = Depends(get_token)):
+    await manager.connect(websocket)
+    redis_client = await redis.create_connection()
+    producer = Producer(redis_client)
+    json_client = redis.create_rejson_connection()
+
+    try:
+        while True:
+            data = await websocket.receive_text()
+            stream_data = {}
+            stream_data[token] = data
+            await producer.add_to_stream(stream_data, "message_channel")
+            await manager.send_personal_message(f"Response: Simulating response from the GPT service", websocket)
+
+    except WebSocketDisconnect:
+        manager.disconnect(websocket)
+
+
+```
+
+Well done on reaching it this far! In the next section, we will focus on communicating with the AI model and handling the data transfer between client, server, worker, and the external API.
+
+## How to Add Intelligence to Chatbots with AI Models <a name="how-to-add-intelligence-to-chatbots-with-ai-models"></a>
+
+In this section, we will focus on building a wrapper to communicate with the transformer model, send prompts from a user to the API in a conversational format, and receive and transform responses for our chat application.
