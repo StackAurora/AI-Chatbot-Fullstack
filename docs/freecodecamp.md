@@ -912,3 +912,104 @@ Well done on reaching it this far! In the next section, we will focus on communi
 ## How to Add Intelligence to Chatbots with AI Models <a name="how-to-add-intelligence-to-chatbots-with-ai-models"></a>
 
 In this section, we will focus on building a wrapper to communicate with the transformer model, send prompts from a user to the API in a conversational format, and receive and transform responses for our chat application.
+
+### How to Get Started with Huggingface <a name="how-to-get-started-with-huggingface"></a>
+
+We will not be building or deploying any language models on Hugginface. Instead, we'll focus on using Huggingface's accelerated inference API to connect to pre-trained models.
+
+The model we will be using is the [GPT-J-6B Model provided by EleutherAI](https://huggingface.co/EleutherAI/gpt-j-6B). It's a generative language model which was trained with 6 Billion parameters.
+
+Huggingface provides us with an on-demand limited API to connect with this model pretty much free of charge.
+
+To get started with Huggingface, [Create a free account](https://huggingface.co/pricing). In your settings, [generate a new access token](https://huggingface.co/settings/tokens). For up to 30k tokens, Huggingface provides access to the inference API for free.
+
+You can [Monitor your API usage here](https://api-inference.huggingface.co/dashboard/usage). Make sure you keep this token safe and don't expose it publicly.
+
+Note: We will use HTTP connections to communicate with the API because we are using a free account. But the PRO Huggingface account supports streaming with WebSockets [see parallelism and batch jobs](https://huggingface.co/docs/api-inference/parallelism).
+
+This can help significantly improve response times between the model and our chat application, and I'll hopefully cover this method in a follow-up article.
+
+### How to Interact with the Language Model <a name="how-to-interact-with-the-language-model"></a>
+
+First, we add the Huggingface connection credentials to the .env file within our worker directory.
+
+```txt
+export HUGGINFACE_INFERENCE_TOKEN=<HUGGINGFACE ACCESS TOKEN>
+export MODEL_URL=https://api-inference.huggingface.co/models/EleutherAI/gpt-j-6B
+
+```
+
+Next, in `worker.src` create a folder named `model` then add a file `gptj.py`. Then add the GPT class below:
+
+```py
+import os
+from dotenv import load_dotenv
+import requests
+import json
+
+load_dotenv()
+
+class GPT:
+    def __init__(self):
+        self.url = os.environ.get('MODEL_URL')
+        self.headers = {
+            "Authorization": f"Bearer {os.environ.get('HUGGINFACE_INFERENCE_TOKEN')}"}
+        self.payload = {
+            "inputs": "",
+            "parameters": {
+                "return_full_text": False,
+                "use_cache": True,
+                "max_new_tokens": 25
+            }
+
+        }
+
+    def query(self, input: str) -> list:
+        self.payload["inputs"] = input
+        data = json.dumps(self.payload)
+        response = requests.request(
+            "POST", self.url, headers=self.headers, data=data)
+        print(json.loads(response.content.decode("utf-8")))
+        return json.loads(response.content.decode("utf-8"))
+
+if __name__ == "__main__":
+    GPT().query("Will artificial intelligence help humanity conquer the universe?")
+
+```
+
+The `GPT` class is initialized with the Huggingface model `url`, authentication `header`, and predefined `payload`. But the payload input is a dynamic field that is provided by the `query` method and updated before we send a request to the Huggingface endpoint.
+
+Finally, we test this by running the query method on an instance of the GPT class directly. In the terminal, run `python src/model/gptj.py`, and you should get a response like this (just keep in mind that your response will certainly be different from this):
+
+```bash
+[{'generated_text': ' (AI) could solve all the problems on this planet? I am of the opinion that in the short term artificial intelligence is much better than human beings, but in the long and distant future human beings will surpass artificial intelligence.\n\nIn the distant'}]
+```
+
+Next, we add some tweaking to the input to make the interaction with the model more conversational by changing the format of the input.
+
+Update the `GPT` class like so:
+
+```py
+
+class GPT:
+    def __init__(self):
+        self.url = os.environ.get('MODEL_URL')
+        self.headers = {
+            "Authorization": f"Bearer {os.environ.get('HUGGINFACE_INFERENCE_TOKEN')}"}
+        self.payload = {
+            "inputs": "",
+            "parameters": {
+                "return_full_text": False,
+                "use_cache": False,
+                "max_new_tokens": 25
+            }
+
+        }
+
+    def query(self, input: str) -> list:
+        self.payload["inputs"] = f"Human: {input} Bot:"
+        data = json.dumps(self.payload)
+        response = requests.request(
+            "POST", self.url, headers=self.headers, data=data)
+        data = json.loads(response.content.decode("utf-8"))
+        text = data[0]['generated_text']
