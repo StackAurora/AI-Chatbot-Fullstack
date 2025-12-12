@@ -1114,3 +1114,105 @@ Next, update the `worker.main.py` with the code below:
 from src.redis.config import Redis
 import asyncio
 from src.model.gptj import GPT
+from src.redis.cache import Cache
+
+redis = Redis()
+
+async def main():
+    json_client = redis.create_rejson_connection()
+    data = await Cache(json_client).get_chat_history(token="18196e23-763b-4808-ae84-064348a0daff")
+    print(data)
+
+if __name__ == "__main__":
+    asyncio.run(main())
+
+
+```
+
+I have hard-coded a sample token created from previous tests in Postman. If you don't have a token created, just send a new request to `/token` and copy the token, then run `python main.py` in the terminal. You should see the data in the terminal like so:
+
+```bash
+{'token': '18196e23-763b-4808-ae84-064348a0daff', 'messages': [], 'name': 'Stephen', 'session_start': '2022-07-16 13:20:01.092109'}
+```
+
+Next, we need to add an `add_message_to_cache` method to our `Cache` class that adds messages to Redis for a specific token.
+
+```py
+
+  async def add_message_to_cache(self, token: str, message_data: dict):
+      self.json_client.jsonarrappend(
+          str(token), Path('.messages'), message_data)
+
+```
+
+The `jsonarrappend` method provided by rejson appends the new message to the message array.
+
+Note that to access the message array, we need to provide `.messages` as an argument to the Path. If your message data has a different/nested structure, just provide the path to the array you want to append the new data to.
+
+To test this method, update the main function in the main.py file with the code below:
+
+```py
+async def main():
+    json_client = redis.create_rejson_connection()
+
+    await Cache(json_client).add_message_to_cache(token="18196e23-763b-4808-ae84-064348a0daff", message_data={
+        "id": "1",
+        "msg": "Hello",
+        "timestamp": "2022-07-16 13:20:01.092109"
+    })
+
+    data = await Cache(json_client).get_chat_history(token="18196e23-763b-4808-ae84-064348a0daff")
+    print(data)
+
+```
+
+We are sending a hard-coded message to the cache, and getting the chat history from the cache. When you run `python main.py` in the terminal within the worker directory, you should get something like this printed in the terminal, with the message added to the message array.
+
+```bash
+{'token': '18196e23-763b-4808-ae84-064348a0daff', 'messages': [{'id': '1', 'msg': 'Hello', 'timestamp': '2022-07-16 13:20:01.092109'}], 'name': 'Stephen', 'session_start': '2022-07-16 13:20:01.092109'}
+```
+
+Finally, we need to update the main function to send the message data to the GPT model, and update the input with the **last 4** messages sent between the client and the model.
+
+First let's update our `add_message_to_cache` function with a new argument "source" that will tell us if the message is a human or bot. We can then use this arg to add the "Human:" or "Bot:" tags to the data before storing it in the cache.
+
+Update the `add_message_to_cache` method in the Cache class like so:
+
+```py
+  async def add_message_to_cache(self, token: str, source: str, message_data: dict):
+      if source == "human":
+          message_data['msg'] = "Human: " + (message_data['msg'])
+      elif source == "bot":
+          message_data['msg'] = "Bot: " + (message_data['msg'])
+
+      self.json_client.jsonarrappend(
+          str(token), Path('.messages'), message_data)
+
+```
+
+Then update the main function in main.py in the worker directory, and run `python main.py` to see the new results in the Redis database.
+
+```py
+async def main():
+    json_client = redis.create_rejson_connection()
+
+    await Cache(json_client).add_message_to_cache(token="18196e23-763b-4808-ae84-064348a0daff", source="human", message_data={
+        "id": "1",
+        "msg": "Hello",
+        "timestamp": "2022-07-16 13:20:01.092109"
+    })
+
+    data = await Cache(json_client).get_chat_history(token="18196e23-763b-4808-ae84-064348a0daff")
+    print(data)
+
+```
+
+Next, we need to update the main function to add new messages to the cache, read the previous 4 messages from the cache, and then make an API call to the model using the query method. It'll have a payload consisting of a composite string of the last 4 messages.
+
+You can always tune the number of messages in the history you want to extract, but I think 4 messages is a pretty good number for a demo.
+
+In `worker.src`, create a new folder schema. Then create a new file named `chat.py` and paste our message schema in chat.py like so:
+
+```py
+from datetime import datetime
+from pydantic import BaseModel
