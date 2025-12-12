@@ -1013,3 +1013,104 @@ class GPT:
             "POST", self.url, headers=self.headers, data=data)
         data = json.loads(response.content.decode("utf-8"))
         text = data[0]['generated_text']
+        res = str(text.split("Human:")[0]).strip("\n").strip()
+        return res
+
+
+if __name__ == "__main__":
+    GPT().query("Will artificial intelligence help humanity conquer the universe?")
+
+```
+
+We updated the input with a string literal `f"Human: {input} Bot:"`. The human input is placed in the string and the Bot provides a response. This input format turns the GPT-J6B into a conversational model. Other changes you may notice include
+
+- use_cache: you can make this False if you want the model to create a new response when the input is the same. I suggest leaving this as True in production to prevent exhausting your free tokens if a user just keeps spamming the bot with the same message. Using cache does not actually load a new response from the model.
+- return_full_text: is False, as we do not need to return the input – we already have it. When we get a response, we strip the "Bot:" and leading/trailing spaces from the response and return just the response text.
+
+### How to Simulate Short-term Memory for the AI Model <a name="how-to-simulate-short-term-memory-for-the-ai-model"></a>
+
+For every new input we send to the model, there is no way for the model to remember the conversation history. This is important if we want to hold context in the conversation.
+
+But remember that as the number of tokens we send to the model increases, the processing gets more expensive, and the response time is also longer.
+
+So we will need to find a way to retrieve short-term history and send it to the model. We will also need to figure out a sweet spot - how much historical data do we want to retrieve and send to the model?
+
+To handle chat history, we need to fall back to our JSON database. We'll use the `token` to get the last chat data, and then when we get the response, append the response to the JSON database.
+
+Update `worker.src.redis.config.py` to include the `create_rejson_connection` method. Also, update the .env file with the authentication data, and ensure rejson is installed.
+
+Your `worker.src.redis.config.py` should look like this:
+
+```py
+
+import os
+from dotenv import load_dotenv
+import aioredis
+from rejson import Client
+
+
+load_dotenv()
+
+
+class Redis():
+    def __init__(self):
+        """initialize  connection """
+        self.REDIS_URL = os.environ['REDIS_URL']
+        self.REDIS_PASSWORD = os.environ['REDIS_PASSWORD']
+        self.REDIS_USER = os.environ['REDIS_USER']
+        self.connection_url = f"redis://{self.REDIS_USER}:{self.REDIS_PASSWORD}@{self.REDIS_URL}"
+        self.REDIS_HOST = os.environ['REDIS_HOST']
+        self.REDIS_PORT = os.environ['REDIS_PORT']
+
+    async def create_connection(self):
+        self.connection = aioredis.from_url(
+            self.connection_url, db=0)
+
+        return self.connection
+
+    def create_rejson_connection(self):
+        self.redisJson = Client(host=self.REDIS_HOST,
+                                port=self.REDIS_PORT, decode_responses=True, username=self.REDIS_USER, password=self.REDIS_PASSWORD)
+
+        return self.redisJson
+
+```
+
+While your .env file should look like this:
+
+```txt
+export REDIS_URL=<REDIS URL PROVIDED IN REDIS CLOUD>
+export REDIS_USER=<REDIS USER IN REDIS CLOUD>
+export REDIS_PASSWORD=<DATABASE PASSWORD IN REDIS CLOUD>
+export REDIS_HOST=<REDIS HOST IN REDIS CLOUD>
+export REDIS_PORT=<REDIS PORT IN REDIS CLOUD>
+export HUGGINFACE_INFERENCE_TOKEN=<HUGGINGFACE ACCESS TOKEN>
+export MODEL_URL=https://api-inference.huggingface.co/models/EleutherAI/gpt-j-6B
+```
+
+Next, in `worker.src.redis` create a new file named `cache.py` and add the code below:
+
+```py
+from .config import Redis
+from rejson import Path
+
+class Cache:
+    def __init__(self, json_client):
+        self.json_client = json_client
+
+    async def get_chat_history(self, token: str):
+        data = self.json_client.jsonget(
+            str(token), Path.rootPath())
+
+        return data
+
+```
+
+The cache is initialized with a rejson client, and the method `get_chat_history` takes in a token to get the chat history for that token, from Redis. Make sure you import the Path object from rejson.
+
+Next, update the `worker.main.py` with the code below:
+
+```py
+from src.redis.config import Redis
+import asyncio
+from src.model.gptj import GPT
