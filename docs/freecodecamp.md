@@ -1216,3 +1216,105 @@ In `worker.src`, create a new folder schema. Then create a new file named `chat.
 ```py
 from datetime import datetime
 from pydantic import BaseModel
+from typing import List, Optional
+import uuid
+
+
+class Message(BaseModel):
+    id = str(uuid.uuid4())
+    msg: str
+    timestamp = str(datetime.now())
+
+```
+
+Next, update the main.py file like below:
+
+```py
+async def main():
+
+    json_client = redis.create_rejson_connection()
+
+    await Cache(json_client).add_message_to_cache(token="18196e23-763b-4808-ae84-064348a0daff", source="human", message_data={
+        "id": "3",
+        "msg": "I would like to go to the moon to, would you take me?",
+        "timestamp": "2022-07-16 13:20:01.092109"
+    })
+
+    data = await Cache(json_client).get_chat_history(token="18196e23-763b-4808-ae84-064348a0daff")
+
+    print(data)
+
+    message_data = data['messages'][-4:]
+
+    input = ["" + i['msg'] for i in message_data]
+    input = " ".join(input)
+
+    res = GPT().query(input=input)
+
+    msg = Message(
+        msg=res
+    )
+
+    print(msg)
+    await Cache(json_client).add_message_to_cache(token="18196e23-763b-4808-ae84-064348a0daff", source="bot", message_data=msg.dict())
+
+```
+
+In the code above, we add new message data to the cache. This message will ultimately come from the message queue. Next we get the chat history from the cache, which will now include the most recent data we added.
+
+Note that we are using the same hard-coded token to add to the cache and get from the cache, temporarily just to test this out.
+
+Next, we trim off the cache data and extract only the last 4 items. Then we consolidate the input data by extracting the msg in a list and join it to an empty string.
+
+Finally, we create a new Message instance for the bot response and add the response to the cache specifying the source as "bot"
+
+Next, run `python main.py` a couple of times, changing the human message and id as desired with each run. You should have a full conversation input and output with the model.
+
+Open Redis Insight and you should have something similar to the below:
+
+### Stream Consumer and Real-time Data Pull from the Message Queue <a name="stream-consumer-and-real-time-data-pull-from-the-message-queue"></a>
+
+Next, we want to create a consumer and update our `worker.main.py` to connect to the message queue. We want it to pull the token data in real-time, as we are currently hard-coding the tokens and message inputs.
+
+In `worker.src.redis` create a new file named `stream.py`. Add a `StreamConsumer` class with the code below:
+
+```py
+class StreamConsumer:
+    def __init__(self, redis_client):
+        self.redis_client = redis_client
+
+    async def consume_stream(self, count: int, block: int,  stream_channel):
+
+        response = await self.redis_client.xread(
+            streams={stream_channel:  '0-0'}, count=count, block=block)
+
+        return response
+
+    async def delete_message(self, stream_channel, message_id):
+        await self.redis_client.xdel(stream_channel, message_id)
+
+
+```
+
+The `StreamConsumer` class is initialized with a Redis client. The `consume_stream` method pulls a new message from the queue from the message channel, using the `xread` method provided by aioredis.
+
+Next, update the `worker.main.py` file with a while loop to keep the connection to the message channel alive, like so:
+
+```py
+
+from src.redis.config import Redis
+import asyncio
+from src.model.gptj import GPT
+from src.redis.cache import Cache
+from src.redis.config import Redis
+from src.redis.stream import StreamConsumer
+import os
+from src.schema.chat import Message
+
+
+redis = Redis()
+
+
+async def main():
+    json_client = redis.create_rejson_connection()
+    redis_client = await redis.create_connection()
