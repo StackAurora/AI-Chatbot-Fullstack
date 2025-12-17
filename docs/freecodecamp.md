@@ -1419,3 +1419,104 @@ from src.redis.producer import Producer
 
 redis = Redis()
 
+
+async def main():
+    json_client = redis.create_rejson_connection()
+    redis_client = await redis.create_connection()
+    consumer = StreamConsumer(redis_client)
+    cache = Cache(json_client)
+    producer = Producer(redis_client)
+
+    print("Stream consumer started")
+    print("Stream waiting for new messages")
+
+    while True:
+        response = await consumer.consume_stream(stream_channel="message_channel", count=1, block=0)
+
+        if response:
+            for stream, messages in response:
+                # Get message from stream, and extract token, message data and message id
+                for message in messages:
+                    message_id = message[0]
+                    token = [k.decode('utf-8')
+                             for k, v in message[1].items()][0]
+                    message = [v.decode('utf-8')
+                               for k, v in message[1].items()][0]
+
+                    # Create a new message instance and add to cache, specifying the source as human
+                    msg = Message(msg=message)
+
+                    await cache.add_message_to_cache(token=token, source="human", message_data=msg.dict())
+
+                    # Get chat history from cache
+                    data = await cache.get_chat_history(token=token)
+
+                    # Clean message input and send to query
+                    message_data = data['messages'][-4:]
+
+                    input = ["" + i['msg'] for i in message_data]
+                    input = " ".join(input)
+
+                    res = GPT().query(input=input)
+
+                    msg = Message(
+                        msg=res
+                    )
+
+                    stream_data = {}
+                    stream_data[str(token)] = str(msg.dict())
+
+                    await producer.add_to_stream(stream_data, "response_channel")
+
+                    await cache.add_message_to_cache(token=token, source="bot", message_data=msg.dict())
+
+                # Delete messaage from queue after it has been processed
+                await consumer.delete_message(stream_channel="message_channel", message_id=message_id)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+
+```
+
+Next, we need to let the client know when we receive responses from the worker in the `/chat` socket endpoint. We do this by listening to the response stream. We do not need to include a while loop here as the socket will be listening as long as the connection is open.
+
+Note that we also need to check which client the response is for by adding logic to check if the token connected is equal to the token in the response. Then we delete the message in the response queue once it's been read.
+
+In `server.src.redis` create a new file named stream.py and add our `StreamConsumer` class like this:
+
+```py
+from .config import Redis
+
+class StreamConsumer:
+    def __init__(self, redis_client):
+        self.redis_client = redis_client
+
+    async def consume_stream(self, count: int, block: int,  stream_channel):
+        response = await self.redis_client.xread(
+            streams={stream_channel:  '0-0'}, count=count, block=block)
+
+        return response
+
+    async def delete_message(self, stream_channel, message_id):
+        await self.redis_client.xdel(stream_channel, message_id)
+
+```
+
+Next, update the `/chat` socket endpoint like so:
+
+```py
+from ..redis.stream import StreamConsumer
+
+@chat.websocket("/chat")
+async def websocket_endpoint(websocket: WebSocket, token: str = Depends(get_token)):
+    await manager.connect(websocket)
+    redis_client = await redis.create_connection()
+    producer = Producer(redis_client)
+    json_client = redis.create_rejson_connection()
+    consumer = StreamConsumer(redis_client)
+
+    try:
+        while True:
+            data = await websocket.receive_text()
+            stream_data = {}
