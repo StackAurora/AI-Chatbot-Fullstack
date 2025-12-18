@@ -1520,3 +1520,105 @@ async def websocket_endpoint(websocket: WebSocket, token: str = Depends(get_toke
         while True:
             data = await websocket.receive_text()
             stream_data = {}
+            stream_data[str(token)] = str(data)
+            await producer.add_to_stream(stream_data, "message_channel")
+            response = await consumer.consume_stream(stream_channel="response_channel", block=0)
+
+            print(response)
+            for stream, messages in response:
+                for message in messages:
+                    response_token = [k.decode('utf-8')
+                                      for k, v in message[1].items()][0]
+
+                    if token == response_token:
+                        response_message = [v.decode('utf-8')
+                                            for k, v in message[1].items()][0]
+
+                        print(message[0].decode('utf-8'))
+                        print(token)
+                        print(response_token)
+
+                        await manager.send_personal_message(response_message, websocket)
+
+                    await consumer.delete_message(stream_channel="response_channel", message_id=message[0].decode('utf-8'))
+
+    except WebSocketDisconnect:
+        manager.disconnect(websocket)
+
+```
+
+### Refresh Token <a name="refresh-token"></a>
+
+Finally, we need to update the `/refresh_token` endpoint to get the chat history from the Redis database using our `Cache` class.
+
+In `server.src.redis`, add a `cache.py` file and add the code below:
+
+```py
+
+from rejson import Path
+
+class Cache:
+    def __init__(self, json_client):
+        self.json_client = json_client
+
+    async def get_chat_history(self, token: str):
+        data = self.json_client.jsonget(
+            str(token), Path.rootPath())
+
+        return data
+
+```
+
+Next, in `server.src.routes.chat.py` import the `Cache` class and update the `/token` endpoint to the below:
+
+```py
+
+from ..redis.cache import Cache
+
+@chat.get("/refresh_token")
+async def refresh_token(request: Request, token: str):
+    json_client = redis.create_rejson_connection()
+    cache = Cache(json_client)
+    data = await cache.get_chat_history(token)
+
+    if data == None:
+        raise HTTPException(
+            status_code=400, detail="Session expired or does not exist")
+    else:
+        return data
+```
+
+Now, when we send a GET request to the `/refresh_token` endpoint with any token, the endpoint will fetch the data from the Redis database.
+
+If the token has not timed out, the data will be sent to the user. Or it'll send a 400 response if the token is not found.
+
+### How to Test the Chat with multiple Clients in Postman <a name="how-to-test-the-chat-with-multiple-clients-in-postman"></a>
+
+Finally, we will test the chat system by creating multiple chat sessions in Postman, connecting multiple clients in Postman, and chatting with the bot on the clients.
+
+Lastly, we will try to get the chat history for the clients and hopefully get a proper response.
+
+## Recap <a name="recap"></a>
+
+Let's have a quick recap as to what we have achieved with our chat system. The chat client creates a token for each chat session with a client. This token is used to identify each client, and each message sent by clients connected to or web server is queued in a Redis channel (message_chanel), identified by the token.
+
+Our worker environment reads from this channel. It does not have any clue who the client is (except that it's a unique token) and uses the message in the queue to send requests to the Huggingface inference API.
+
+When it gets a response, the response is added to a response channel and the chat history is updated. The client listening to the response_channel immediately sends the response to the client once it receives a response with its token.
+
+If the socket is still open, this response is sent. If the socket is closed, we are certain that the response is preserved because the response is added to the chat history. The client can get the history, even if a page refresh happens or in the event of a lost connection.
+
+Congratulations on getting this far! You have been able to build a working chat system.
+
+In follow-up articles, I will focus on building a chat user interface for the client, creating unit and functional tests, fine-tuning our worker environment for faster response time with WebSockets and asynchronous requests, and ultimately deploying the chat application on AWS.
+
+This Article is part of a series on building full-stack intelligent chatbots with tools like Python, React, Huggingface, Redis, and so on. You can follow the full series on my blog: [blog.stephensanwo.dev - AI ChatBot Series](https://blog.stephensanwo.dev/series/build-ai-chatbot)\*\*
+
+**You can download the full repository on [My Github Repository](https://github.com/stephensanwo/fullstack-ai-chatbot)**
+
+I wrote this tutorial in collaboration with Redis. Need help getting started with Redis? Try the following resources:
+
+- [Try Redis Cloud free of charge](https://redis.info/3NBGJRT)
+- [Watch this video on the benefits of Redis Cloud over other Redis providers](https://redis.info/3Ga9YII)
+- [Redis Developer Hub - tools, guides, and tutorials about Redis](https://redis.info/3LC4GqB)
+- [RedisInsight Desktop GUI](https://redis.info/3wMR7PR)
